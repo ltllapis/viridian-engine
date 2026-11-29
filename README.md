@@ -12,6 +12,7 @@ Entertainment only. Not financial advice.
 | `market-data/` | The numbers checker (`check.py`, `CHECKER-RULES.md`) and the hand-checked Nov 4 entry. The daily job lives in the separate `viridian-market-data` repo |
 | `studio/` | Viridian Studio: watch a build live, adjust values yourself, leave frame notes. Start with `Start Studio.bat` (Windows) or `npm run studio` |
 | `docs/ENGINE.md` | How the engine works, the daily run, quality rules and the roadmap |
+| `docs/RENDER-60FPS-TEST.md` | Test only: rendering on GitHub Actions at 60 fps with motion blur. Results, cost in Actions minutes, recommendation (not used by the daily run) |
 
 ## Quick start
 ```bash
