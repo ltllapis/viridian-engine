@@ -1,0 +1,33 @@
+name: Publish render test results
+# Small follow-up for the 60 fps test: pulls the outputs of a finished "Render test" run and pushes the
+# before/after clip, frame strips and a facts file to the branch render-test-results (so they can be viewed without downloading artifacts).
+on:
+  push:
+    branches: [claude/project-thread-0twyki]
+    paths: [".github/workflows/render-test-publish.yml"]
+  workflow_dispatch:
+    inputs:
+      run_id: { description: "Run id of the finished Render test", default: "46313962525" }
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: recap-test-outputs, path: out, run-id: "${{ inputs.run_id || '46313962525' }}", github-token: "${{ github.token }}" }
+      - name: Facts
+        run: |
+          cd out; ls -la
+          {
+            for f in baseline-30fps.mp4 test-60fps-blur4.mp4; do
+              echo "$f size=$(stat -c%s $f) $(ffprobe -v error -count_frames -select_streams v -show_entries stream=r_frame_rate,nb_read_frames,width,height -show_entries format=duration,bit_rate -of default=nw=1 $f | tr '\n' ' ')"
+            done
+          } | tee facts.txt
+      - name: Push to render-test-results
+        run: |
+          mkdir ../res && cp out/before-after.mp4 out/strip-*.png out/facts.txt ../res/
+          cd ../res && git init -q -b render-test-results && git config user.name "github-actions" && git config user.email "actions@users.noreply.github.com"
+          git add -A && git commit -qm "Render test results" && git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" render-test-results

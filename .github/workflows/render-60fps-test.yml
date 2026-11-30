@@ -1,0 +1,151 @@
+name: Render test (60 fps + motion blur)
+# TEST ONLY. Renders one finished recap twice on GitHub's runners:
+#   1. baseline: today's look (30 fps, no blur) in one job
+#   2. test: 60 fps with motion blur (sub-frames averaged per output frame), split into chunks that render in parallel
+# then joins the chunks, muxes the existing audio, builds a before/after clip and frame strip,
+# and writes timings + billed Actions minutes into the run summary. The daily routine does not use this.
+on:
+  push:   # lets the test run from its branch before the workflow exists on main; remove once adopted or merged
+    branches: [claude/project-thread-0twyki]
+    paths: [".github/workflows/render-60fps-test.yml"]
+  workflow_dispatch:
+    inputs:
+      day:
+        description: "Day folder holding script.json, timing.json, voice.wav, music.wav, sfx.wav"
+        default: "examples/2026-11-25"
+      fps: { description: "Output frame rate for the test render", default: "60" }
+      blur: { description: "Sub-frames averaged per output frame (1 = no blur)", default: "4" }
+      shutter: { description: "Shutter as a fraction of the frame time (0.5 = 180 degrees)", default: "0.5" }
+      chunk_seconds: { description: "Seconds of video per parallel chunk", default: "6" }
+permissions:
+  contents: read
+  actions: read
+env:
+  DAY: ${{ inputs.day || 'examples/2026-11-25' }}
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      chunks: ${{ steps.p.outputs.chunks }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, math, os
+          d = json.load(open(os.environ["DAY"] + "/timing.json"))["duration"]
+          c = int(os.environ["CS"])
+          n = math.ceil(d / c)
+          print("chunks=" + json.dumps([{"i": i, "from": i * c, "dur": min(c, round(d - i * c, 3))} for i in range(n)]))
+          PY
+        env: { CS: "${{ inputs.chunk_seconds || '6' }}" }
+
+  baseline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm install --no-audit --no-fund && npx playwright install --with-deps chromium
+      - name: Render 30 fps, no blur (today's look)
+        run: |
+          s=$(date +%s)
+          node template/render3d.mjs "$DAY" --out baseline-30fps.mp4
+          echo "BASELINE_SECONDS=$(( $(date +%s) - s ))" >> "$GITHUB_ENV"
+          echo "$(( $(date +%s) - s ))" > "$DAY/baseline.seconds"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: baseline-30fps
+          path: |
+            ${{ env.DAY }}/baseline-30fps.mp4
+            ${{ env.DAY }}/baseline.seconds
+
+  chunk:
+    needs: plan
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        c: ${{ fromJSON(needs.plan.outputs.chunks) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm install --no-audit --no-fund && npx playwright install --with-deps chromium
+      - name: Render chunk ${{ matrix.c.i }} (silent video)
+        run: |
+          s=$(date +%s)
+          node template/render3d.mjs "$DAY" --fps ${{ inputs.fps || '60' }} --blur ${{ inputs.blur || '4' }} --shutter ${{ inputs.shutter || '0.5' }} \
+            --from ${{ matrix.c.from }} --dur ${{ matrix.c.dur }} --silent chunk-${{ matrix.c.i }}.mp4
+          echo "$(( $(date +%s) - s ))" > chunk-${{ matrix.c.i }}.seconds
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chunk-${{ matrix.c.i }}
+          path: |
+            chunk-${{ matrix.c.i }}.mp4
+            chunk-${{ matrix.c.i }}.seconds
+
+  join:
+    needs: [baseline, chunk]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - uses: actions/setup-node@v4
+        with: { node-version: 20 }
+      - uses: actions/download-artifact@v4
+        with: { pattern: "chunk-*", path: chunks }
+      - uses: actions/download-artifact@v4
+        with: { name: baseline-30fps, path: base }
+      - name: Join chunks and mux the existing audio
+        run: |
+          mkdir -p out
+          for f in $(ls chunks/*/chunk-*.mp4 | sort -t- -k3 -n); do echo "file '$PWD/$f'"; done > list.txt
+          ffmpeg -y -loglevel error -f concat -safe 0 -i list.txt -c copy joined.mp4
+          node template/mux.mjs "$DAY" joined.mp4 out/test-${{ inputs.fps || '60' }}fps-blur${{ inputs.blur || '4' }}.mp4
+          cp base/baseline-30fps.mp4 out/
+      - name: Before/after clip and frame strip
+        run: |
+          B=out/baseline-30fps.mp4; T=out/test-${{ inputs.fps || '60' }}fps-blur${{ inputs.blur || '4' }}.mp4
+          # side by side, both at 60 fps so a 60 Hz screen shows the difference (left = 30 fps today, right = test), first 8 s
+          ffmpeg -y -loglevel error -t 8 -i $B -t 8 -i $T -filter_complex \
+            "[0:v]fps=${{ inputs.fps || '60' }},scale=540:960[a];[1:v]scale=540:960[b];[a][b]hstack" \
+            -c:v libx264 -crf 22 -pix_fmt yuv420p -an out/before-after.mp4
+          # consecutive frames over the same 0.2 s: top row 30 fps, bottom row test
+          for t in 0.5 2.0 5.0; do
+            ffmpeg -y -loglevel error -ss $t -i $B -frames:v 6 -vf "scale=270:480,tile=6x1" -update 1 -f image2 out/strip-30-$t.png
+            ffmpeg -y -loglevel error -ss $t -i $T -frames:v 12 -vf "scale=270:480,tile=12x1" -update 1 -f image2 out/strip-test-$t.png
+          done
+          ls -la out
+      - name: Facts for the report
+        run: |
+          B=out/baseline-30fps.mp4; T=out/test-${{ inputs.fps || '60' }}fps-blur${{ inputs.blur || '4' }}.mp4
+          {
+            echo "## Render test: ${{ inputs.fps || '60' }} fps, blur ${{ inputs.blur || '4' }}, shutter ${{ inputs.shutter || '0.5' }}, day $DAY"
+            echo
+            echo "| | baseline 30 fps | test ${{ inputs.fps || '60' }} fps + blur |"
+            echo "|---|---|---|"
+            echo "| file size | $(du -h $B | cut -f1) | $(du -h $T | cut -f1) |"
+            echo "| frames | $(ffprobe -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 $B) | $(ffprobe -v error -count_frames -select_streams v -show_entries stream=nb_read_frames -of csv=p=0 $T) |"
+            echo "| length (s) | $(ffprobe -v error -show_entries format=duration -of csv=p=0 $B) | $(ffprobe -v error -show_entries format=duration -of csv=p=0 $T) |"
+            echo "| render wall time (s) | $(cat base/baseline.seconds) | longest chunk $(cat chunks/*/chunk-*.seconds | sort -n | tail -1), sum of chunks $(cat chunks/*/chunk-*.seconds | paste -sd+ | bc) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: recap-test-outputs, path: out }
+
+  minutes:
+    needs: join
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Add up billed runner minutes (each job rounds up to a whole minute)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs?per_page=100" --jq '
+            [.jobs[] | select(.name != "minutes") | select(.completed_at != null)
+             | {name, secs: ((.completed_at | fromdateiso8601) - (.started_at | fromdateiso8601))}] as $j
+            | "### Actions minutes (billed, rounded up per job)\n\n" +
+              ($j | map("- \(.name): \(.secs)s = \(((.secs / 60) | ceil)) min") | join("\n")) +
+              "\n\n**Total: \(($j | map((.secs / 60) | ceil) | add)) billed minutes** (Linux 2-core minutes count 1x; free private-repo allowance is 2,000 per month)"' >> "$GITHUB_STEP_SUMMARY"
