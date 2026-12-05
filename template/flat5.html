@@ -138,7 +138,7 @@ function dom(cls,html=''){const e=document.createElement('div');e.className=cls;
 const _v=new THREE.Vector3();
 function proj(x,y,z){_v.set(x,y,z).project(cam);return [(_v.x*.5+.5)*W,(-_v.y*.5+.5)*H]}
 // camera distance and look height that put world y=yTop at css cssTop and y=yBot at css cssBot
-function fit(yTop,yBot,cssTop,cssBot){const ppu=(cssBot-cssTop)/(yTop-yBot),d=(H/ppu)/(2*Math.tan(17.5*Math.PI/180));return {d,ly:yTop-(H/2-cssTop)/ppu,ppu}}
+function fit(yTop,yBot,cssTop,cssBot,maxPpu){/* maxPpu (Dec 2 2026, Vince: 2-lane charts were cut off at the sides): the chart is 3.75 world units wide, so cap pixels-per-unit to keep it inside the 540 px frame and center it in the same vertical band */ if(maxPpu&&(cssBot-cssTop)/(yTop-yBot)>maxPpu){const c=(cssTop+cssBot)/2,h=maxPpu*(yTop-yBot)/2;cssTop=c-h;cssBot=c+h}const ppu=(cssBot-cssTop)/(yTop-yBot),d=(H/ppu)/(2*Math.tan(17.5*Math.PI/180));return {d,ly:yTop-(H/2-cssTop)/ppu,ppu}}
 
 // ---------- backdrop: pastel skyline + clouds (parallax as the camera travels) ----------
 const clouds=[],sky=[];
@@ -247,11 +247,11 @@ B.ichart=(v,sc,s,X,g)=>{
   if(v.lanes!==false&&v.series.length>1){
     const ser=v.series.map(x=>({...x,t0:wordTime(sc,x.at)-.1,dur:x.dur||1.6})).sort((a,b)=>a.t0-b.t0),n=ser.length,LH=.95,LG=.22,tags=[];
     const all=ser.flatMap(x=>x.pts.map(p=>(p/x.base-1)*100));let lo=Math.min(0,...all),hi=Math.max(0,...all);const m=(hi-lo)*.06||.5;if(lo<0)lo-=m;if(hi>0)hi+=m;
-    const f=fit(n*LH+(n-1)*LG,0,296,626);
+    const f=fit(n*LH+(n-1)*LG,0,296,626,118);
     const chs=ser.map((x,i)=>{const yTop=(n-i)*LH+(n-1-i)*LG,ch=chart(g,{yBot:yTop-LH,yTop,series:[x],lo,hi,grid:false,zlabel:i===0?"YESTERDAY'S CLOSE":null,timeLabels:null});
       ch.rbs.forEach(rb=>{if(rb.s.tag){const e=dom('tag',esc(rb.s.tag));e.style.background=rb.color;tags.push({e,rb})}});return ch});
     return {cam:camFront(X,f),title:s.headline||v.title||'Today, minute by minute',upd:t=>{chs.forEach(c=>c.upd(t));placeTags(tags,X,t,sc)},off:()=>tags.forEach(q=>show(q.e,0))}}
-  const f=fit(3.0,.02,296,626),tags=[];
+  const f=fit(3.0,.02,296,626,118),tags=[];
   const ser=v.series.map(x=>({...x,t0:wordTime(sc,x.at)-.1,dur:x.dur||1.6}));
   const ch=chart(g,{yBot:.5,yTop:3.0,series:ser,zlabel:"YESTERDAY'S CLOSE",timeLabels:TL});
   ch.rbs.forEach(rb=>{if(rb.s.tag){const e=dom('tag',esc(rb.s.tag));e.style.background=rb.color;tags.push({e,rb})}});
